@@ -7,7 +7,7 @@ React/Vite + D3 scaffold for the interactive Sakura data story.
 - Dark / neon-pink design system
 - Real Kyoto bloom data exported from `Clean_Master`
 - First working D3 visualization: full-bloom date × year
-- Real correlation copy based on 800 overlapping rows (`r ≈ -0.38` for smoothed estimated temperature)
+- Real correlation copy based on 800 overlapping rows (`r ≈ -0.38` against Aono et al.'s reconstructed March temperature — descriptive only, since the reconstruction is itself derived from flowering records)
 - JMA Sakura data exported for the future map scene
 
 ## Run

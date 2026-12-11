@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as d3 from 'd3';
 import { tooltipBloomDate } from '../lib/tooltipFormat';
+import { doyAxisLabel } from '../lib/dates';
 
-const fmtDate = d3.timeFormat('%d %b');
 
 // LOWESS (locally weighted linear regression, tricube kernel). Computed only from the
 // observed [x,y] pairs passed in — no interpolation of unobserved years. `bandwidth` is the
@@ -56,7 +56,7 @@ export default function BloomChart({ data }) {
       const y = d3.scaleLinear().domain([d3.min(bloom,d=>d.bloomDoy)-4, d3.max(bloom,d=>d.bloomDoy)+4]).range([height-margin.bottom, margin.top]);
       const yTicks = [80,90,100,110,120].filter(v => v >= d3.min(bloom,d=>d.bloomDoy)-4 && v <= d3.max(bloom,d=>d.bloomDoy)+4);
       svg.append('g').attr('class','axis').attr('transform',`translate(0,${height-margin.bottom})`).call(d3.axisBottom(x).tickValues([801,1000,1200,1400,1600,1800,2000]).tickFormat(d3.format('d')));
-      svg.append('g').attr('class','axis').attr('transform',`translate(${margin.left},0)`).call(d3.axisLeft(y).tickValues(yTicks).tickFormat(v => fmtDate(new Date(2000,0,v))));
+      svg.append('g').attr('class','axis').attr('transform',`translate(${margin.left},0)`).call(d3.axisLeft(y).tickValues(yTicks).tickFormat(doyAxisLabel));
       svg.append('g').selectAll('line.grid').data(yTicks).join('line').attr('x1',margin.left).attr('x2',width-margin.right).attr('y1',d=>y(d)).attr('y2',d=>y(d)).attr('class','grid');
       const trendLine = d3.line().x(d=>x(d[0])).y(d=>y(d[1]));
       svg.append('path').datum(trend).attr('d',trendLine).attr('class','bloom-trend');

@@ -2,8 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import * as d3 from 'd3';
 import ScrollCue from './ScrollCue';
 import { tooltipBloomDate } from '../lib/tooltipFormat';
+import { doyAxisLabel } from '../lib/dates';
 
-const fmtDate = d3.timeFormat('%d %b');
 const MARGIN = { top: 26, right: 24, bottom: 56, left: 58 };
 const YEAR_TICKS = [801, 1000, 1200, 1400, 1600, 1800, 2000];
 const DIM = '#584b59';
@@ -34,21 +34,66 @@ function tooltipPosition(x, y) {
   return { left, top };
 }
 
-// Scroll-progress stage boundaries within the pinned sequence (0..1), against a 400vh track.
-// Fractions below are the prior 500vh-track fractions scaled by 500/400=1.25, so TIME/EXPLAIN/
-// MORPH/HOLD keep their exact prior absolute vh duration (and feel) — only the REVEAL tail's
-// absolute scroll distance is shortened.
+// Stage boundaries within the sequence's progress (0..1). Originally scroll-scrubbed against a
+// 400vh pinned track; now driven by time (see SCHEDULE below), boundaries kept as they were.
 // TIME [0,.05] 5% -> EXPLAIN [.05,.1875] 14% -> MORPH [.1875,.65] 46% -> HOLD [.65,.7875] 14% -> REVEAL [.7875,1] 21%
 const TIME_END = .05;
 const EXPLAIN_END = .1875;
 const MORPH_END = .65;
 const HOLD_END = .7875;
 
+// Time-based playback. The stage boundaries above (progress space, 0..1) and applyProgress()
+// are unchanged — only the source of p changes, from scroll position to elapsed time. Each
+// stage gets its own duration so the captions stay readable (total 10.5s):
+//   TIME 3.0s (heat caption + legend) · EXPLAIN 3.5s · MORPH 2.6s (eased) · HOLD 0.4s ·
+//   REVEAL 1.0s (stat fades in over ~0.35s).
+// EXPLAIN is split at applyProgress's own fade boundaries (.0375 of p each side) so its extra
+// length goes to the cue being fully legible (2.1s), while the cross-fades stay 0.7s.
+const EXPLAIN_FADE = .0375;
+const SCHEDULE = [
+  { p0: 0, p1: TIME_END, ms: 3000 },
+  { p0: TIME_END, p1: TIME_END + EXPLAIN_FADE, ms: 700 },
+  { p0: TIME_END + EXPLAIN_FADE, p1: EXPLAIN_END - EXPLAIN_FADE, ms: 2100 },
+  { p0: EXPLAIN_END - EXPLAIN_FADE, p1: EXPLAIN_END, ms: 700 },
+  { p0: EXPLAIN_END, p1: MORPH_END, ms: 2600, ease: d3.easeCubicInOut },
+  { p0: MORPH_END, p1: HOLD_END, ms: 400 },
+  { p0: HOLD_END, p1: 1, ms: 1000 },
+];
+const TOTAL_MS = SCHEDULE.reduce((sum, s) => sum + s.ms, 0); // 10500
+// prefers-reduced-motion: the same three readings, shown as plain cuts with no fades or dot
+// movement — the heat caption for TIME's 3s, the cue for EXPLAIN's 3.5s, then the final state.
+const CUE_P = (TIME_END + EXPLAIN_END) / 2; // heat fully out, cue fully in, dots not yet moved
+const REDUCED_STEPS = [{ until: 3000, p: 0 }, { until: 6500, p: CUE_P }];
+const REDUCED_TOTAL_MS = 6500;
+function steppedProgressAt(elapsed) {
+  for (const s of REDUCED_STEPS) if (elapsed < s.until) return s.p;
+  return 1;
+}
+// Fewer temperature ticks on narrow charts so the labels never touch (desktop keeps 6).
+const NARROW_CHART = 520;
+function progressAt(elapsed) {
+  let t = elapsed;
+  for (const s of SCHEDULE) {
+    if (t < s.ms) { const k = t / s.ms; return s.p0 + (s.p1 - s.p0) * (s.ease ? s.ease(k) : k); }
+    t -= s.ms;
+  }
+  return 1;
+}
+// Share of the section that must be in view before the sequence starts on its own.
+const START_THRESHOLD = .6;
+const prefersReducedMotion = () => typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
 function Kicker({ children }) { return <div className="kicker">{children}</div> }
 
 // Formats a raw Pearson r (e.g. -0.3798008232219341) as "r = −0.38" — same two-decimal
 // rounding and the same Unicode MINUS SIGN (U+2212, not a hyphen) the previously-hardcoded
 // copy used, so generated and hardcoded values are visually indistinguishable.
+// Methodology caveat shown under the r value: the March temperatures are Aono et al.'s
+// reconstruction FROM flowering records, so the correlation is descriptive, not an
+// independent test. Rendered in every caption layer (hidden in the placeholders) so the
+// layers keep identical heights and their flex-centering stays aligned.
+const METHOD_NOTE = 'Historical March temperatures were reconstructed from flowering records by Aono et al. The correlation is descriptive, rather than an independent test of the temperature–flowering relationship.';
+
 function formatR(r) { return `r = ${r < 0 ? '−' : ''}${Math.abs(r).toFixed(2)}`; }
 
 export default function HeatConnectionSection({ data, stats }) {
@@ -67,7 +112,15 @@ export default function HeatConnectionSection({ data, stats }) {
   // pull the label's own opacity back down with it.
   const labelOpacityRef = useRef(0);
   const continueCueRef = useRef(null);
+  const timerRef = useRef(null);
+  const runIdRef = useRef(0);
+  const playedRef = useRef(false);
   const [hover, setHover] = useState(null);
+  // Replay control: null = not shown yet (before the first run completes), 'ready', or
+  // 'playing' (stays mounted and in place, aria-disabled, so keyboard focus is kept and a
+  // second run can't be started on top of the current one).
+  const [replay, setReplay] = useState(null);
+  const playingRef = useRef(false);
 
   const bloom = useMemo(() => data.filter(d => Number.isFinite(d.bloomDoy)), [data]);
   const withTemp = useMemo(() => bloom.filter(d => Number.isFinite(d.tempEstimated)), [bloom]);
@@ -155,19 +208,19 @@ export default function HeatConnectionSection({ data, stats }) {
       const yTicks = [80, 90, 100, 110, 120].filter(v => v >= yDomain[0] && v <= yDomain[1]);
 
       svg.append('g').attr('class', 'axis').attr('transform', `translate(${MARGIN.left},0)`)
-        .call(d3.axisLeft(y).tickValues(yTicks).tickFormat(v => fmtDate(new Date(2000, 0, v))));
+        .call(d3.axisLeft(y).tickValues(yTicks).tickFormat(doyAxisLabel));
 
       const yearAxisG = svg.append('g').attr('class', 'axis axis-year')
         .attr('transform', `translate(0,${height - MARGIN.bottom})`)
         .call(d3.axisBottom(yearX).tickValues(YEAR_TICKS).tickFormat(d3.format('d')));
       const tempAxisG = svg.append('g').attr('class', 'axis axis-temp')
         .attr('transform', `translate(0,${height - MARGIN.bottom})`)
-        .call(d3.axisBottom(tempX).ticks(6).tickFormat(d => `${d.toFixed(1)}°`));
+        .call(d3.axisBottom(tempX).ticks(width < NARROW_CHART ? 4 : 6).tickFormat(d => `${d.toFixed(1)}°`));
 
       const yearLabel = svg.append('text').attr('class', 'axis-title')
         .attr('x', width - MARGIN.right).attr('y', height - 12).attr('text-anchor', 'end').text('YEAR');
       const tempLabel = svg.append('text').attr('class', 'axis-title')
-        .attr('x', width - MARGIN.right).attr('y', height - 12).attr('text-anchor', 'end').text('MARCH TEMPERATURE °C');
+        .attr('x', width - MARGIN.right).attr('y', height - 12).attr('text-anchor', 'end').text('RECONSTRUCTED MARCH TEMPERATURE °C');
 
       svg.append('g').selectAll('line.grid').data(yTicks).join('line')
         .attr('x1', MARGIN.left).attr('x2', width - MARGIN.right).attr('y1', d => y(d)).attr('y2', d => y(d)).attr('class', 'grid');
@@ -189,25 +242,44 @@ export default function HeatConnectionSection({ data, stats }) {
     return () => ro.disconnect();
   }, [bloom, colorDomain, yDomain, tempDomain]);
 
+  const setProgress = (p) => { progressRef.current = p; applyProgress(p); };
+  const stopTimer = () => { if (timerRef.current) { timerRef.current.stop(); timerRef.current = null; } };
+
+  // Plays the full sequence once from the start (also the Replay action). runIdRef guards
+  // against a stale timer callback fighting a newer run. With prefers-reduced-motion the same
+  // content is shown as plain cuts (no fades, no dot movement) — see REDUCED_STEPS.
+  const play = () => {
+    stopTimer();
+    playingRef.current = true;
+    setReplay(r => (r ? 'playing' : r));
+    const reduced = prefersReducedMotion();
+    const total = reduced ? REDUCED_TOTAL_MS : TOTAL_MS;
+    const myRun = ++runIdRef.current;
+    setProgress(0);
+    timerRef.current = d3.timer((elapsed) => {
+      if (runIdRef.current !== myRun) return;
+      const p = reduced ? steppedProgressAt(elapsed) : progressAt(elapsed);
+      if (p !== progressRef.current) setProgress(p);
+      if (elapsed >= total) { stopTimer(); playingRef.current = false; setReplay('ready'); }
+    });
+  };
+  const onReplay = () => { if (!playingRef.current) play(); };
+
+  // Scroll only triggers the sequence: once enough of the section is in view it plays once,
+  // autonomously, independent of further scrolling (page scroll is never captured or pinned).
+  // The settled end state then stays in place, including when scrolling back up.
   useEffect(() => {
     const wrap = scrollyRef.current;
     if (!wrap) return;
-    let raf = null;
-    const onScroll = () => {
-      if (raf) return;
-      raf = requestAnimationFrame(() => {
-        raf = null;
-        const rect = wrap.getBoundingClientRect();
-        const total = rect.height - window.innerHeight;
-        const p = total > 0 ? -rect.top / total : 0;
-        const clamped = Math.max(0, Math.min(1, p));
-        progressRef.current = clamped;
-        applyProgress(clamped);
-      });
-    };
-    window.addEventListener('scroll', onScroll, { passive: true });
-    onScroll();
-    return () => { window.removeEventListener('scroll', onScroll); if (raf) cancelAnimationFrame(raf); };
+    const io = new IntersectionObserver(([entry]) => {
+      if (entry.intersectionRatio >= START_THRESHOLD && !playedRef.current) {
+        playedRef.current = true;
+        io.disconnect();
+        play();
+      }
+    }, { threshold: [0, START_THRESHOLD, 1] });
+    io.observe(wrap);
+    return () => { io.disconnect(); stopTimer(); playingRef.current = false; };
   }, []);
 
   return <div className="panel scrolly" ref={scrollyRef}>
@@ -220,7 +292,7 @@ export default function HeatConnectionSection({ data, stats }) {
               into Section 03 (temperature as the x-axis), this legend has no meaning, so it
               lives only in this layer and fades with it, never in the reveal layer below. */}
           <div className="temp-legend-02">
-            <span className="temp-legend-title">March temperature</span>
+            <span className="temp-legend-title">Reconstructed March temperature</span>
             <div className="temp-legend"><span>COOL</span><div className="temp-legend-bar" /><span>WARM</span></div>
           </div>
         </div>
@@ -229,7 +301,7 @@ export default function HeatConnectionSection({ data, stats }) {
           <div className="cue-transform">
             <span className="cue-label">YEAR</span>
             <span className="cue-line" />
-            <span className="cue-label cue-label-dest">MARCH TEMPERATURE °C</span>
+            <span className="cue-label cue-label-dest">RECONSTRUCTED MARCH TEMPERATURE °C</span>
           </div>
         </div>
         <div ref={revealRef} className="scrolly-caption-layer scrolly-reveal">
@@ -242,7 +314,8 @@ export default function HeatConnectionSection({ data, stats }) {
           <div className="connection-stat">
             <strong>{formatR(stats.connection.r)}</strong>
             <span className="connection-stat-interp">moderate negative relationship</span>
-            <span className="connection-stat-meta">{stats.connection.n} years with both records · each dot = one year</span>
+            <span className="connection-stat-meta">{stats.connection.n} years with a bloom date and a reconstructed temperature · each dot = one year</span>
+            <p className="connection-stat-note">{METHOD_NOTE}</p>
           </div>
         </div>
         {/* Persistent chapter marker: identical layout structure to the reveal layer (so its
@@ -250,15 +323,35 @@ export default function HeatConnectionSection({ data, stats }) {
             the rest is an invisible same-size placeholder purely to reproduce the same
             centering math. Its own opacity is driven by the ratchet above, never by
             revealOpacity directly, so it can never fade or re-enter once shown. */}
-        <div ref={labelRef} className="scrolly-caption-layer" style={{ opacity: 0 }} aria-hidden="true">
+        <div ref={labelRef} className="scrolly-caption-layer" style={{ opacity: 0, pointerEvents: 'none' }} aria-hidden="true">
           <Kicker>03 · The connection</Kicker>
           <h2 style={{ visibility: 'hidden' }}>WARMER MARCHES.<br />EARLIER BLOOMS.</h2>
           <div className="connection-stat" style={{ visibility: 'hidden' }}>
             <strong>{formatR(stats.connection.r)}</strong>
             <span className="connection-stat-interp">moderate negative relationship</span>
-            <span className="connection-stat-meta">{stats.connection.n} years with both records · each dot = one year</span>
+            <span className="connection-stat-meta">{stats.connection.n} years with a bloom date and a reconstructed temperature · each dot = one year</span>
+            <p className="connection-stat-note">{METHOD_NOTE}</p>
           </div>
         </div>
+        {/* Replay control layer: same invisible placeholder structure as the label layer above
+            (so the button sits exactly at the right end of the stat's hairline), but with its
+            own, never-faded opacity — the button stays put and visible through a replay. */}
+        {/* On narrow screens (styles.css, max-width:760px) the button is instead pinned to the
+            caption area's top-right corner, which stays clear in every stage. */}
+        {replay && <div className="scrolly-caption-layer scrolly-replay-layer" style={{ pointerEvents: 'none' }}>
+          <div className="kicker" style={{ visibility: 'hidden' }} aria-hidden="true">03 · The connection</div>
+          <h2 style={{ visibility: 'hidden' }} aria-hidden="true">WARMER MARCHES.<br />EARLIER BLOOMS.</h2>
+          <div className="connection-stat" style={{ visibility: 'hidden' }}>
+            <strong aria-hidden="true">{formatR(stats.connection.r)}</strong>
+            <span className="connection-stat-interp" aria-hidden="true">moderate negative relationship</span>
+            <span className="connection-stat-meta" aria-hidden="true">{stats.connection.n} years with a bloom date and a reconstructed temperature · each dot = one year</span>
+            <p className="connection-stat-note" aria-hidden="true">{METHOD_NOTE}</p>
+            <button type="button" className="scrolly-replay" onClick={onReplay}
+              aria-disabled={replay === 'playing' ? 'true' : undefined}>
+              <span className="scrolly-replay-icon">↻</span> REPLAY
+            </button>
+          </div>
+        </div>}
       </div>
       <div className="chart-wrap scrolly-chart-wrap">
         <div ref={chartElRef} />
@@ -272,7 +365,7 @@ export default function HeatConnectionSection({ data, stats }) {
       {hover && <div className="tooltip" style={tooltipPosition(hover.x, hover.y)}>
         <strong>{hover.d.year}</strong>
         <span>Full bloom · {tooltipBloomDate(hover.d)}</span>
-        {Number.isFinite(hover.d.tempEstimated) && <span>March temperature · {hover.d.tempEstimated.toFixed(2)}°C</span>}
+        {Number.isFinite(hover.d.tempEstimated) && <span>Reconstructed March temp. · {hover.d.tempEstimated.toFixed(2)}°C</span>}
       </div>}
       <ScrollCue innerRef={continueCueRef} className="scrolly-continue" />
     </div>

@@ -86,23 +86,53 @@ async function fetchCsv(url, label) {
 
 // Clean_Master -> kyoto.json ------------------------------------------------------------
 //
-// bloomDate is only trusted (kept) for year >= 1678 — this reproduces, exactly, the null
-// pattern already present in the currently-committed kyoto.json (verified: every row
-// before 1678 has bloomDate:null even where the source has a date string; every row from
-// 1678 on keeps it; the transition is a single clean cutoff at 1678, confirmed against
-// all 827 rows that have a bloomDoy). The original reasoning isn't recorded anywhere
-// accessible from the sheet itself, so this preserves existing behavior exactly rather
-// than inventing a new rule.
-const BLOOM_DATE_TRUSTED_FROM_YEAR = 1678;
+// bloomDate is DERIVED from Year + Full_Flower_DOY, never copied from Full_Flower_Date.
+//
+// Why: every Full_Flower_Date in Clean_Master is exactly one day early (827/827 rows,
+// checked against the original NOAA NCEI files, doi:10.25921/1xy4-ht08). The values were
+// produced by building a JS Date at LOCAL midnight in a UTC+ timezone and serialising it
+// with toISOString() (UTC), which rolls back to the previous day — the same mechanism as
+// the JMA date bug documented in the case study (02 / Date integrity). Reproduced exactly:
+// local-midnight -> toISOString gives the Sheet's value for 827/827 rows under
+// Europe/Budapest or Asia/Tokyo, 0/827 under UTC.
+//
+// Full_Flower_DOY is correct for all 827 rows, and DOY -> date in the proleptic Gregorian
+// calendar matches the source's own month/day column for all 827, so deriving the date is
+// both exact and immune to the timezone of whoever runs this script (UTC throughout).
+//
+// This also retires the old "trusted from 1678" cutoff, which only reproduced earlier
+// nulls: those match the lower bound of a nanosecond datetime type (1677-09-21), not any
+// property of the data. Every row with a bloomDoy now carries its date.
+//
+// The Sheet itself is not modified; checkSheetDateOffset() reports the offset on each run.
+function bloomIsoDate(year, doy) {
+  if (year == null || doy == null) return null;
+  const d = new Date(Date.UTC(2001, 0, 1));
+  d.setUTCFullYear(year, 0, doy); // avoids Date.UTC's 0–99 -> 1900s remap
+  return d.toISOString().slice(0, 10);
+}
+
+// Diagnostic only: how far Full_Flower_Date in the Sheet is from the derived date.
+function checkSheetDateOffset(rows, kyoto) {
+  const offsets = new Map();
+  rows.forEach((r, i) => {
+    const raw = strOrNull(r.Full_Flower_Date), derived = kyoto[i].bloomDate;
+    if (!raw || !derived) return;
+    const days = Math.round((Date.parse(`${raw}T00:00:00Z`) - Date.parse(`${derived}T00:00:00Z`)) / 864e5);
+    offsets.set(days, (offsets.get(days) || 0) + 1);
+  });
+  const summary = [...offsets].map(([d, n]) => `${d > 0 ? '+' : ''}${d} day(s): ${n}`).join(', ');
+  console.log(`Clean_Master Full_Flower_Date vs derived bloomDate — ${summary || 'no dates'} (Sheet column not used)`);
+}
 
 function transformKyoto(rows) {
   return rows.map(r => {
     const year = toIntOrNull(r.Year);
-    const rawDate = strOrNull(r.Full_Flower_Date);
+    const bloomDoy = toIntOrNull(r.Full_Flower_DOY);
     return {
       year,
-      bloomDoy: toIntOrNull(r.Full_Flower_DOY),
-      bloomDate: (rawDate && year != null && year >= BLOOM_DATE_TRUSTED_FROM_YEAR) ? rawDate : null,
+      bloomDoy,
+      bloomDate: bloomIsoDate(year, bloomDoy),
       flowerSourceCode: toIntOrNull(r.Flower_Source_Code),
       flowerDataTypeCode: toIntOrNull(r.Flower_Data_Type_Code),
       tempEstimated: toNumOrNull(r.Temp_Smoothed_Estimated),
@@ -131,7 +161,7 @@ function transformJma(rows) {
   }));
 }
 
-const REQUIRED_KYOTO_COLUMNS = ['Year', 'Full_Flower_DOY', 'Full_Flower_Date', 'Temp_Smoothed_Estimated'];
+const REQUIRED_KYOTO_COLUMNS = ['Year', 'Full_Flower_DOY', 'Temp_Smoothed_Estimated'];
 const REQUIRED_JMA_COLUMNS = ['Station_EN', 'Prefecture', 'Latitude', 'Longitude', 'Season_Year', 'Event', 'Month', 'Day', 'Observation_Status'];
 
 function validateColumns(rows, required, label) {
@@ -160,6 +190,7 @@ async function main() {
   const cleanMasterRows = await fetchCsv(SOURCES.cleanMaster, 'Clean_Master');
   validateColumns(cleanMasterRows, REQUIRED_KYOTO_COLUMNS, 'Clean_Master');
   const kyoto = transformKyoto(cleanMasterRows);
+  checkSheetDateOffset(cleanMasterRows, kyoto);
 
   console.log('Fetching JMA_Sakura_Final...');
   const jmaRows = await fetchCsv(SOURCES.jmaSakuraFinal, 'JMA_Sakura_Final');

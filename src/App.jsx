@@ -3,6 +3,7 @@ import BloomChart from './components/BloomChart';
 import HeatConnectionSection from './components/HeatConnectionSection';
 import ScrollCue from './components/ScrollCue';
 import SakuraFrontMap from './components/SakuraFrontMap';
+import SourcesCredits from './components/SourcesCredits';
 
 function Kicker({children}) { return <div className="kicker">{children}</div> }
 
@@ -30,7 +31,7 @@ export default function App(){
     return { stations: stations.size, prefectures: prefectures.size, yearMin: Math.min(...years), yearMax: Math.max(...years) };
   },[jma]);
   return <main>
-    <section className="panel hero"><div><Kicker>Kyoto · 801—2015</Kicker><h1 className="hero-headline">SAKURA<br/><em>AFTER DARK</em></h1><p className="dek">A data story about twelve centuries of spring — and what changes when the nights grow warmer.</p></div><ScrollCue/></section>
+    <section className="panel hero"><div><Kicker>Kyoto · 801—2015</Kicker><h1 className="hero-headline">SAKURA<br/><em>AFTER DARK</em></h1><p className="dek">A data story about twelve centuries of spring — and what changes when spring grows warmer.</p></div><ScrollCue/></section>
 
     <section className="panel bloom"><div className="section-head"><div><Kicker>01 · The bloom</Kicker><h2>WHEN DOES<br/>SPRING ARRIVE?</h2></div><p>Each point is one recorded full-bloom date in Kyoto. Missing years remain missing.</p></div>{kyoto.length ? <BloomChart data={kyoto}/> : <div className="loading">Loading bloom records…</div>}<div className="statement">EARLIER<span>.</span></div></section>
 
@@ -38,6 +39,8 @@ export default function App(){
 
     <div className="panel front-scrolly"><div className="front-sticky"><div className="front-head"><Kicker>04 · Sakura front</Kicker><h2>SPRING<br/>MOVES NORTH.</h2></div>{jma.length ? <SakuraFrontMap data={jma}/> : <div className="loading">Loading station network…</div>}<div className="front-meta">{jmaStats ? <><div className="front-meta-primary">TYPICAL SEASON · 96 STATIONS · 47 PREFECTURES</div><div className="front-meta-secondary">MEDIAN FLOWERING DATE · 2001–2026</div></> : <div className="front-meta-primary">Loading station network…</div>}</div></div></div>
 
-    <section className="panel end"><Kicker>End</Kicker><h2 className="hero-headline">1,200 YEARS.<br/><em>SPRING IS CHANGING.</em></h2><div className="end-meta"><span className="end-meta-desc">DATA · METHODOLOGY · PROCESS</span><span className="end-meta-arrow">→</span><span className="end-meta-cta">VIEW CASE STUDY ↗</span></div></section>
+    <section className="panel end"><Kicker>End</Kicker><h2 className="hero-headline">1,200 YEARS.<br/><em>SPRING IS CHANGING.</em></h2><a className="end-back" href="https://lanikoworks.com/#dataviz">← LANIKOWORKS</a><a className="end-meta" href="https://lanikoworks.com/sakura-after-dark.html"><span className="end-meta-desc">DATA · METHODOLOGY · PROCESS</span><span className="end-meta-arrow">→</span><span className="end-meta-cta">VIEW CASE STUDY ↗</span></a></section>
+
+    <SourcesCredits/>
   </main>
 }
